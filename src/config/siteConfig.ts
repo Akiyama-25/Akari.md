@@ -208,7 +208,7 @@ export const siteConfig: SiteConfig = {
 	favicon: [
 		{
 			src: "/favicon/icon.png",
-			sizes: "128x128",
+			sizes: "256x256",
 		},
 	],
 

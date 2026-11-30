@@ -30,25 +30,34 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const BROWSER_UA =
 	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
-function buildPngIco(pngBuffer, size = 64) {
-	// Standard ICO header (6 bytes) + 1 directory entry (16 bytes) wrapping a PNG payload
+function buildPngIco(entries) {
+	// Standard ICO header (6 bytes) + N directory entries (16 bytes each) wrapping PNG payloads
 	const header = Buffer.alloc(6);
 	header.writeUInt16LE(0, 0); // Reserved
 	header.writeUInt16LE(1, 2); // Type: 1 = ICO
-	header.writeUInt16LE(1, 4); // Image count: 1
+	header.writeUInt16LE(entries.length, 4); // Image count
 
-	const entry = Buffer.alloc(16);
-	const dim = size >= 256 ? 0 : size;
-	entry.writeUInt8(dim, 0); // Width
-	entry.writeUInt8(dim, 1); // Height
-	entry.writeUInt8(0, 2); // Color palette
-	entry.writeUInt8(0, 3); // Reserved
-	entry.writeUInt16LE(1, 4); // Color planes
-	entry.writeUInt16LE(32, 6); // Bits per pixel
-	entry.writeUInt32LE(pngBuffer.length, 8); // Image data size
-	entry.writeUInt32LE(22, 12); // Offset to image data (6 + 16)
+	let offset = 6 + entries.length * 16;
+	const dirEntries = [];
+	const payloads = [];
 
-	return Buffer.concat([header, entry, pngBuffer]);
+	for (const { size, png } of entries) {
+		const entry = Buffer.alloc(16);
+		const dim = size >= 256 ? 0 : size;
+		entry.writeUInt8(dim, 0); // Width
+		entry.writeUInt8(dim, 1); // Height
+		entry.writeUInt8(0, 2); // Color palette
+		entry.writeUInt8(0, 3); // Reserved
+		entry.writeUInt16LE(1, 4); // Color planes
+		entry.writeUInt16LE(32, 6); // Bits per pixel
+		entry.writeUInt32LE(png.length, 8); // Image data size
+		entry.writeUInt32LE(offset, 12); // Offset to image data
+		offset += png.length;
+		dirEntries.push(entry);
+		payloads.push(png);
+	}
+
+	return Buffer.concat([header, ...dirEntries, ...payloads]);
 }
 
 async function fetchImageIfValid(url, label) {
@@ -90,11 +99,27 @@ async function fetchAvatarBuffer() {
 				const data = await res.json();
 				const rawUrl = data.user?.avatar_url;
 				if (rawUrl) {
+					const originalUrl = rawUrl.replace(
+						/_(?:normal|bigger|mini|200x200|400x400)(\.[a-z0-9]+)$/i,
+						"$1",
+					);
 					const highResUrl = rawUrl.includes("_normal.")
 						? rawUrl.replace("_normal.", "_400x400.")
 						: rawUrl.replace("_normal", "_400x400");
-					console.log(`[Twitter Avatar Sync] Downloading from: ${highResUrl}`);
-					return await fetchImageIfValid(highResUrl, "fxtwitter image");
+					const candidateUrls = [...new Set([originalUrl, highResUrl])];
+					for (const candidateUrl of candidateUrls) {
+						try {
+							console.log(
+								`[Twitter Avatar Sync] Downloading from: ${candidateUrl}`,
+							);
+							return await fetchImageIfValid(candidateUrl, "fxtwitter image");
+						} catch (imgErr) {
+							console.log(
+								`[Twitter Avatar Sync] Candidate ${candidateUrl} failed: ${imgErr.message}`,
+							);
+						}
+					}
+					throw new Error("all fxtwitter avatar image URLs failed");
 				}
 				throw new Error("missing user.avatar_url in fxtwitter response");
 			}
@@ -149,17 +174,23 @@ async function run() {
 		if (!metadata.width || !metadata.height) {
 			throw new Error("Downloaded payload is not a valid image");
 		}
+		console.log(
+			`[Twitter Avatar Sync] Source image resolution: ${metadata.width}x${metadata.height}`,
+		);
 		const webpBuffer = await sharp(buffer).webp({ quality: 90 }).toBuffer();
 		const squareWebpIcon = await sharp(buffer)
-			.resize(128, 128)
+			.resize(256, 256)
 			.webp({ quality: 90 })
 			.toBuffer();
 		const squarePngIcon = await sharp(buffer)
-			.resize(128, 128)
+			.resize(256, 256)
 			.png()
 			.toBuffer();
 		const icoPng64 = await sharp(buffer).resize(64, 64).png().toBuffer();
-		const icoBuffer = buildPngIco(icoPng64, 64);
+		const icoBuffer = buildPngIco([
+			{ size: 64, png: icoPng64 },
+			{ size: 256, png: squarePngIcon },
+		]);
 
 		fs.writeFileSync(avatarWebpPath, webpBuffer);
 		fs.writeFileSync(homeIconPath, squareWebpIcon);
@@ -172,7 +203,8 @@ async function run() {
 			`[Twitter Avatar Sync] sharp failed (${sharpErr.message}), trying ffmpeg...`,
 		);
 		const tmpInput = path.join(projectRoot, "node_modules/.tmp-avatar-raw.jpg");
-		const tmpIcoPng = path.join(projectRoot, "node_modules/.tmp-favicon-64.png");
+		const tmpIcoPng64 = path.join(projectRoot, "node_modules/.tmp-favicon-64.png");
+		const tmpIcoPng256 = path.join(projectRoot, "node_modules/.tmp-favicon-256.png");
 		try {
 			fs.mkdirSync(path.dirname(tmpInput), { recursive: true });
 			fs.writeFileSync(tmpInput, buffer);
@@ -180,33 +212,45 @@ async function run() {
 				? "/data/.memoh/deps/bin/ffmpeg"
 				: "ffmpeg";
 			execSync(
-				`${ffmpegCmd} -y -i "${tmpInput}" -vf scale=400:400 -vcodec libwebp "${avatarWebpPath}"`,
+				`${ffmpegCmd} -y -i "${tmpInput}" -vcodec libwebp "${avatarWebpPath}"`,
 				{ stdio: "ignore" },
 			);
 			execSync(
-				`${ffmpegCmd} -y -i "${tmpInput}" -vf scale=128:128 -vcodec libwebp "${homeIconPath}"`,
+				`${ffmpegCmd} -y -i "${tmpInput}" -vf scale=256:256 -vcodec libwebp "${homeIconPath}"`,
 				{ stdio: "ignore" },
 			);
 			execSync(
-				`${ffmpegCmd} -y -i "${tmpInput}" -vf scale=128:128 -update 1 "${faviconPngPath}"`,
+				`${ffmpegCmd} -y -i "${tmpInput}" -vf scale=256:256 -update 1 "${faviconPngPath}"`,
 				{ stdio: "ignore" },
 			);
 			execSync(
-				`${ffmpegCmd} -y -i "${tmpInput}" -vf scale=128:128 -update 1 "${faviconIconPath}"`,
+				`${ffmpegCmd} -y -i "${tmpInput}" -vf scale=256:256 -update 1 "${faviconIconPath}"`,
 				{ stdio: "ignore" },
 			);
 			execSync(
-				`${ffmpegCmd} -y -i "${tmpInput}" -vf scale=64:64 -update 1 "${tmpIcoPng}"`,
+				`${ffmpegCmd} -y -i "${tmpInput}" -vf scale=64:64 -update 1 "${tmpIcoPng64}"`,
 				{ stdio: "ignore" },
 			);
-			const icoPng64 = fs.readFileSync(tmpIcoPng);
-			fs.writeFileSync(faviconIcoPath, buildPngIco(icoPng64, 64));
+			execSync(
+				`${ffmpegCmd} -y -i "${tmpInput}" -vf scale=256:256 -update 1 "${tmpIcoPng256}"`,
+				{ stdio: "ignore" },
+			);
+			const icoPng64 = fs.readFileSync(tmpIcoPng64);
+			const icoPng256 = fs.readFileSync(tmpIcoPng256);
+			fs.writeFileSync(
+				faviconIcoPath,
+				buildPngIco([
+					{ size: 64, png: icoPng64 },
+					{ size: 256, png: icoPng256 },
+				]),
+			);
 			converted = true;
 		} catch (err) {
 			console.log("[Twitter Avatar Sync] ffmpeg failed:", err.message);
 		} finally {
 			if (fs.existsSync(tmpInput)) fs.unlinkSync(tmpInput);
-			if (fs.existsSync(tmpIcoPng)) fs.unlinkSync(tmpIcoPng);
+			if (fs.existsSync(tmpIcoPng64)) fs.unlinkSync(tmpIcoPng64);
+			if (fs.existsSync(tmpIcoPng256)) fs.unlinkSync(tmpIcoPng256);
 		}
 	}
 
