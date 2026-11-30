@@ -8,6 +8,11 @@ on:
 
 permissions:
   contents: write
+  actions: write
+
+concurrency:
+  group: sync-avatar
+  cancel-in-progress: true
 
 jobs:
   sync-avatar:
@@ -34,19 +39,23 @@ jobs:
 
       - name: Run avatar sync script
         run: node scripts/sync-twitter-avatar.mjs
-        env:
-          TWITTER_USER: FascinatingAnon
 
-      - name: Commit and push if avatar changed
+      - name: Commit, push, and trigger deploy if avatar changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          if [[ -n $(git status --porcelain src/assets/images/ public/assets/home/ public/favicon*) ]]; then
-            git add src/assets/images/avatar.webp public/assets/home/home.webp public/favicon.png public/favicon/icon.png
-            git commit -m "chore(avatar): sync latest Twitter avatar from @FascinatingAnon [skip ci]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          AVATAR_FILES="src/assets/images/avatar.webp public/assets/home/home.webp public/favicon.png public/favicon/icon.png public/favicon/favicon.ico"
+          if [[ -n $(git status --porcelain $AVATAR_FILES) ]]; then
+            git add $AVATAR_FILES
+            git commit -m "chore(avatar): sync latest Twitter avatar from @FascinatingAnon"
+            git pull --rebase origin main
             git push origin main
             git push origin main:master --force || true
-            echo "Avatar updated and pushed successfully."
+            # Pushing with GITHUB_TOKEN does not trigger on:push workflows, so dispatch deploy.yml explicitly.
+            gh workflow run deploy.yml --ref main
+            echo "Avatar updated, pushed, and deploy workflow dispatched."
           else
             echo "No avatar changes detected."
           fi
