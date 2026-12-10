@@ -19,7 +19,7 @@ export const profileConfig: ProfileConfig = {
 		{
 			name: "Email",
 			icon: "material-symbols:mail-outline",
-			url: "mailto:hana@anon-akari.top",
+			url: "mailto:runami@anon-akari.top",
 		},
 		{
 			name: "X",
