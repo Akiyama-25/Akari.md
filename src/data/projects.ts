@@ -43,22 +43,6 @@ export const projectsData: Project[] = [
 		"showImage": false
 	},
 	{
-		"id": "tsukimibox",
-		"title": "TsukimiBox",
-		"description": "基于Nekobox修改的Android网络代理软件",
-		"image": "",
-		"category": "mobile",
-		"techStack": [
-			"Kotlin",
-			"Android",
-			"Toolbox"
-		],
-		"status": "in-progress",
-		"sourceCode": "https://github.com/Akiyama-25/TsukimiBox",
-		"startDate": "2024-05-01",
-		"featured": true
-	},
-	{
 		"id": "ncm-converter",
 		"title": "NCM Converter",
 		"description": "网易云音乐加密音频格式本地极速转码工具，支持完整元数据与封面保留。",
